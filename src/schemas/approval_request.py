@@ -4,7 +4,8 @@ from datetime import datetime
 from typing import List, Optional, Any
 from pydantic import BaseModel, Field, field_validator
 
-from .comman import ApprovalStatus, Competency
+from .comman import ApprovalStatus
+from .role_mapping import Competency
 
 
 # ─── Nested Schemas ───

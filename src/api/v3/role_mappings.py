@@ -26,8 +26,6 @@ from ...api.dependencies import get_current_active_user
 
 router = APIRouter(tags=["Role Mappings"])
 
-with open("data/competencies.json") as f:
-    COMPETENCY_MAPPING = json.load(f)
 
 os.environ["GOOGLE_APPLICATION_CREDENTIALS"] = settings.GOOGLE_APPLICATION_CREDENTIALS
 client = genai.Client(
