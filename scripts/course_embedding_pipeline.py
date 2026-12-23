@@ -3,7 +3,7 @@ Course embedding pipeline (weightage variant).
 
 Fetches course data from the KB content search API, generates description /
 keywords / combined embeddings via Gemini, and upserts them into the
-`course_metadata_weightage` table in Postgres (pgvector).
+`course_metadata_weightage_v2` table in Postgres (pgvector).
 
 After the KB courses, marketplace content is fetched from the CIOS search API
 (/api/cios/v1/search/content) and stored in the same table. Only items with
@@ -14,18 +14,26 @@ isActive == true are embedded; items returned as inactive are removed. Mapping:
     courseProvider[].name, else
       contentPartner.contentPartnerName            -> organisation (and "Source" in combined text)
     courseType                                     -> course_type (NULL for KB courses)
-    courseLevel                                    -> course_level (NULL when missing / 'NA')
+    proficiencyLevel                               -> proficiency_level (NULL when missing / 'NA')
     lastUpdatedOn                                  -> version_key (change detection)
     name / description / difficultyLevel / duration / competencies_v6 map as-is
 
 Both sources run by default; use --skip to process only one of them. GIN and
-HNSW indexes are (re)created at the end in every case.
+HNSW indexes are (re)created at the end of every --execute run.
+
+The script runs as a DRY RUN by default: it fetches from the KB / CIOS APIs and
+reads existing identifiers from the DB, then reports what would be inserted,
+updated, skipped and deleted. It makes no Gemini calls and writes nothing (no
+table creation, inserts, deletes or indexes). GOOGLE_API_KEY is not needed for a
+dry run. Pass --execute to actually embed and write.
 
 Usage:
     python course_embedding_pipeline.py [--batch-size N] [--concurrency N]
-                                        [--skip {kb,marketplace}]
+                                        [--skip {kb,marketplace}] [--execute]
 
 Options:
+    --execute                 Generate embeddings and write to the DB
+                              (omit for a dry run)
     --batch-size N            Courses fetched per API page (overrides BATCH_SIZE)
     --concurrency N           Max concurrent embedding tasks (overrides CONCURRENCY)
     --skip kb                 Skip KB courses; embed marketplace content only
@@ -43,7 +51,7 @@ Required environment variables:
     KB_BASE_URL                     KB portal base URL
                                      e.g. https://portal.igotkarmayogi.gov.in
     KB_AUTH_TOKEN                   KB API bearer token (include the "Bearer " prefix)
-    GOOGLE_API_KEY                  Gemini API key
+    GOOGLE_API_KEY                  Gemini API key (only with --execute)
 
 Optional environment variables (can be overridden by CLI args for batch size/concurrency):
     BATCH_SIZE                       Courses fetched per API page (default: 20)
@@ -57,9 +65,10 @@ Example:
     export KB_BASE_URL="https://portal.igotkarmayogi.gov.in"
     export KB_AUTH_TOKEN="Bearer eyJhbGciOi..."
     export GOOGLE_API_KEY="AQ...."
-    python course_embedding_pipeline.py --batch-size 50 --concurrency 10
-    python course_embedding_pipeline.py --skip kb            # marketplace only
-    python course_embedding_pipeline.py --skip marketplace   # KB only
+    python course_embedding_pipeline.py                      # dry run (default)
+    python course_embedding_pipeline.py --execute --batch-size 50 --concurrency 10
+    python course_embedding_pipeline.py --skip kb --execute            # marketplace only
+    python course_embedding_pipeline.py --skip marketplace --execute   # KB only
 """
 
 import os
@@ -121,6 +130,12 @@ def _parse_args():
         help="Skip one source: 'kb' (embed marketplace only) or 'marketplace' (embed KB only). "
              "Omit to embed both."
     )
+    parser.add_argument(
+        "--execute", action="store_true",
+        help="Actually generate embeddings and write to the DB. Without this flag the script "
+             "runs as a dry run: it fetches from the APIs and reads the DB, but calls no Gemini "
+             "API and makes no DB changes."
+    )
     return parser.parse_args()
 
 
@@ -146,7 +161,10 @@ DATABASE_URL = _asyncpg_dsn(_require_env("DATABASE_URL"))
 KB_BASE_URL = _require_env("KB_BASE_URL")
 KB_AUTH_TOKEN = _require_env("KB_AUTH_TOKEN")
 
-client = genai.Client(
+DRY_RUN = not _args.execute
+
+# The Gemini client is only needed when embeddings are actually generated.
+client = None if DRY_RUN else genai.Client(
     api_key=_require_env("GOOGLE_API_KEY"), vertexai=False
 )
 
@@ -170,7 +188,7 @@ def parse_html_to_text(raw_html):
 
 
 def normalise_level(raw: str) -> str | None:
-    """Course level from the API's courseLevel; 'NA' and blanks become NULL."""
+    """Proficiency level from the API's proficiencyLevel; 'NA' and blanks become NULL."""
     value = (raw or "").strip()
     if not value or value.upper() == "NA":
         return None
@@ -192,7 +210,7 @@ def build_keywords_text(data: Dict[str, Any]) -> str:
 
 def build_combined_text(data: Dict[str, Any]) -> str:
     """Build text for combined embedding:
-    name + instructions + source + difficultyLevel + courseLevel + competencies_v6."""
+    name + instructions + source + difficultyLevel + proficiencyLevel + competencies_v6."""
     course_name = data.get("name", "").strip()
 
     instructions = ""
@@ -210,12 +228,12 @@ def build_combined_text(data: Dict[str, Any]) -> str:
 
     source = (data.get("source") or "").strip()
     difficulty_level = (data.get("difficultyLevel") or "").strip()
-    course_level = normalise_level(data.get("courseLevel")) or ""
+    proficiency_level = normalise_level(data.get("proficiencyLevel")) or ""
 
     text_body = (
         f"Name: {course_name} | Instructions: {instructions} | "
         f"Source: {source} | Difficulty Level: {difficulty_level} | "
-        f"Course Level: {course_level} | Competencies: {comp_str}"
+        f"Proficiency Level: {proficiency_level} | Competencies: {comp_str}"
     )
     return f"title: {course_name} | text: {text_body}"
 
@@ -233,7 +251,7 @@ async def search_courses(offset: int = 0, limit: int = BATCH_SIZE, retries: int 
                 "name", "identifier", "description", "keywords",
                 "organisation", "competencies_v6", "language", "duration",
                 "instructions", "difficultyLevel", "source", "purpose", "versionKey",
-                "courseLevel"
+                "proficiencyLevel"
             ],
             "sortBy": {"createdOn": "Desc"},
             "offset": offset,
@@ -331,7 +349,7 @@ def normalize_marketplace_content(item: Dict[str, Any]) -> Dict[str, Any]:
         "source": ", ".join(providers),
         "versionKey": item.get("lastUpdatedOn"),
         "courseType": item.get("courseType"),
-        "courseLevel": item.get("courseLevel"),
+        "proficiencyLevel": item.get("proficiencyLevel"),
     }
 
 
@@ -369,7 +387,7 @@ async def process_single_course(data: Dict[str, Any]) -> Dict[str, Any] | None:
     organisation = data.get("organisation")
     version_key = str(data.get("versionKey", "")) if data.get("versionKey") else None
     course_type = data.get("courseType")
-    course_level = normalise_level(data.get("courseLevel"))  # NULL when the API has no value
+    proficiency_level = normalise_level(data.get("proficiencyLevel"))  # NULL when the API has no value
 
     description_text = build_description_text(data)
     keywords_text = build_keywords_text(data)
@@ -408,7 +426,7 @@ async def process_single_course(data: Dict[str, Any]) -> Dict[str, Any] | None:
         "combined_embedding": comb_emb.values,
         "version_key": version_key,
         "course_type": course_type,
-        "course_level": course_level,
+        "proficiency_level": proficiency_level,
     }
 
 
@@ -423,7 +441,7 @@ async def insert_batch_to_db(pool: asyncpg.Pool, records: List[Dict[str, Any]], 
                 is_update = identifier in existing
                 if is_update:
                     await conn.execute(
-                        "DELETE FROM course_metadata_weightage WHERE identifier = $1;",
+                        "DELETE FROM course_metadata_weightage_v2 WHERE identifier = $1;",
                         identifier
                     )
                 await conn.execute(
@@ -431,12 +449,12 @@ async def insert_batch_to_db(pool: asyncpg.Pool, records: List[Dict[str, Any]], 
                     -- description_tsv is a GENERATED ALWAYS column
                     -- (to_tsvector('english', COALESCE(description, ''))), so Postgres
                     -- computes it from `description`; naming it here is rejected.
-                    INSERT INTO course_metadata_weightage (
+                    INSERT INTO course_metadata_weightage_v2 (
                         id, identifier, name, keywords, competencies_v6,
                         instructions, description, language, difficulty_level,
                         duration, organisation, token_count,
                         description_embedding, keywords_embedding, combined_embedding,
-                        version_key, course_type, course_level
+                        version_key, course_type, proficiency_level
                     ) VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8, $9, $10, $11, $12,
                               $13::vector, $14::vector, $15::vector, $16, $17, $18);
                     """,
@@ -449,7 +467,7 @@ async def insert_batch_to_db(pool: asyncpg.Pool, records: List[Dict[str, Any]], 
                     str(record["description_embedding"]),
                     str(record["keywords_embedding"]),
                     str(record["combined_embedding"]),
-                    record["version_key"], record["course_type"], record["course_level"]
+                    record["version_key"], record["course_type"], record["proficiency_level"]
                 )
                 if is_update:
                     updated += 1
@@ -461,16 +479,16 @@ async def insert_batch_to_db(pool: asyncpg.Pool, records: List[Dict[str, Any]], 
 async def fetch_existing_identifiers(pool: asyncpg.Pool) -> Dict[str, str]:
     """Fetch all identifiers and their versionKey already present in the DB."""
     async with pool.acquire() as conn:
-        rows = await conn.fetch("SELECT identifier, version_key FROM course_metadata_weightage")
+        rows = await conn.fetch("SELECT identifier, version_key FROM course_metadata_weightage_v2")
         return {row["identifier"]: row["version_key"] for row in rows}
 
 
 async def create_table_and_extension(pool: asyncpg.Pool):
-    """Ensure pgvector extension and course_metadata_weightage table exist."""
+    """Ensure pgvector extension and course_metadata_weightage_v2 table exist."""
     async with pool.acquire() as conn:
         await conn.execute("CREATE EXTENSION IF NOT EXISTS vector;")
         await conn.execute(f"""
-            CREATE TABLE IF NOT EXISTS public.course_metadata_weightage (
+            CREATE TABLE IF NOT EXISTS public.course_metadata_weightage_v2 (
                 id uuid,
                 identifier text COLLATE pg_catalog."default",
                 name text COLLATE pg_catalog."default",
@@ -491,20 +509,10 @@ async def create_table_and_extension(pool: asyncpg.Pool):
                     to_tsvector('english'::regconfig, COALESCE(description, ''::text))
                 ) STORED,
                 course_type text COLLATE pg_catalog."default",
-                course_level text COLLATE pg_catalog."default"
+                proficiency_level text COLLATE pg_catalog."default"
             );
         """)
-        # Tables created before marketplace support lack course_type.
-        await conn.execute("""
-            ALTER TABLE public.course_metadata_weightage
-            ADD COLUMN IF NOT EXISTS course_type text;
-        """)
-        # Tables created before course level support lack course_level.
-        await conn.execute("""
-            ALTER TABLE public.course_metadata_weightage
-            ADD COLUMN IF NOT EXISTS course_level text;
-        """)
-    print("Table course_metadata_weightage is ready.")
+    print("Table course_metadata_weightage_v2 is ready.")
 
 
 async def create_text_search_indexes(pool: asyncpg.Pool):
@@ -512,70 +520,98 @@ async def create_text_search_indexes(pool: asyncpg.Pool):
     async with pool.acquire() as conn:
         await conn.execute("CREATE EXTENSION IF NOT EXISTS pg_trgm;")
         await conn.execute("""
-            CREATE INDEX IF NOT EXISTS course_metadata_weightage_keywords_gin_idx
-            ON public.course_metadata_weightage
+            CREATE INDEX IF NOT EXISTS course_metadata_weightage_v2_keywords_gin_idx
+            ON public.course_metadata_weightage_v2
             USING gin (keywords);
         """)
         await conn.execute("""
-            CREATE INDEX IF NOT EXISTS course_metadata_weightage_organisation_gin_idx
-            ON public.course_metadata_weightage
+            CREATE INDEX IF NOT EXISTS course_metadata_weightage_v2_organisation_gin_idx
+            ON public.course_metadata_weightage_v2
             USING gin (organisation);
         """)
         await conn.execute("""
-            CREATE INDEX IF NOT EXISTS course_metadata_weightage_language_gin_idx
-            ON public.course_metadata_weightage
+            CREATE INDEX IF NOT EXISTS course_metadata_weightage_v2_language_gin_idx
+            ON public.course_metadata_weightage_v2
             USING gin (language);
         """)
         await conn.execute("""
-            CREATE INDEX IF NOT EXISTS course_metadata_weightage_competencies_gin_idx
-            ON public.course_metadata_weightage
+            CREATE INDEX IF NOT EXISTS course_metadata_weightage_v2_competencies_gin_idx
+            ON public.course_metadata_weightage_v2
             USING gin (competencies_v6);
         """)
         # No backfill needed: description_tsv is GENERATED ALWAYS from `description`,
         # so Postgres keeps it current and rejects any explicit write to it.
         await conn.execute("""
-            CREATE INDEX IF NOT EXISTS course_metadata_weightage_description_tsv_idx
-            ON public.course_metadata_weightage
+            CREATE INDEX IF NOT EXISTS course_metadata_weightage_v2_description_tsv_idx
+            ON public.course_metadata_weightage_v2
             USING gin (description_tsv);
         """)
         await conn.execute("""
-            CREATE INDEX IF NOT EXISTS course_metadata_weightage_identifier_idx
-            ON public.course_metadata_weightage
+            CREATE INDEX IF NOT EXISTS course_metadata_weightage_v2_identifier_idx
+            ON public.course_metadata_weightage_v2
             USING btree (identifier);
         """)
         await conn.execute("""
-            CREATE INDEX IF NOT EXISTS course_metadata_weightage_course_level_idx
-            ON public.course_metadata_weightage
-            USING btree (course_level);
+            CREATE INDEX IF NOT EXISTS course_metadata_weightage_v2_proficiency_level_idx
+            ON public.course_metadata_weightage_v2
+            USING btree (proficiency_level);
         """)
         await conn.execute("""
-            CREATE INDEX IF NOT EXISTS course_metadata_weightage_name_trgm_idx
-            ON public.course_metadata_weightage
+            CREATE INDEX IF NOT EXISTS course_metadata_weightage_v2_name_trgm_idx
+            ON public.course_metadata_weightage_v2
             USING gin (name gin_trgm_ops);
         """)
     print("Text search indexes (GIN on keywords/organisation/language/competencies_v6/description_tsv, "
-          "btree on identifier and course_level, trgm on name) are ready.")
+          "btree on identifier and proficiency_level, trgm on name) are ready.")
 
 
 async def create_hnsw_indexes(pool: asyncpg.Pool):
     """Create HNSW cosine indexes on all three embedding columns."""
     async with pool.acquire() as conn:
         await conn.execute("""
-            CREATE INDEX IF NOT EXISTS course_metadata_weightage_desc_emb_hnsw_idx
-            ON public.course_metadata_weightage
+            CREATE INDEX IF NOT EXISTS course_metadata_weightage_v2_desc_emb_hnsw_idx
+            ON public.course_metadata_weightage_v2
             USING hnsw (description_embedding vector_cosine_ops);
         """)
         await conn.execute("""
-            CREATE INDEX IF NOT EXISTS course_metadata_weightage_kw_emb_hnsw_idx
-            ON public.course_metadata_weightage
+            CREATE INDEX IF NOT EXISTS course_metadata_weightage_v2_kw_emb_hnsw_idx
+            ON public.course_metadata_weightage_v2
             USING hnsw (keywords_embedding vector_cosine_ops);
         """)
         await conn.execute("""
-            CREATE INDEX IF NOT EXISTS course_metadata_weightage_comb_emb_hnsw_idx
-            ON public.course_metadata_weightage
+            CREATE INDEX IF NOT EXISTS course_metadata_weightage_v2_comb_emb_hnsw_idx
+            ON public.course_metadata_weightage_v2
             USING hnsw (combined_embedding vector_cosine_ops);
         """)
     print("HNSW cosine indexes on description_embedding, keywords_embedding, combined_embedding are ready.")
+
+
+async def table_exists(pool: asyncpg.Pool) -> bool:
+    """True if public.course_metadata_weightage_v2 exists (read-only check)."""
+    async with pool.acquire() as conn:
+        return await conn.fetchval(
+            "SELECT to_regclass('public.course_metadata_weightage_v2') IS NOT NULL;"
+        )
+
+
+def report_dry_run_batch(label: str, courses: List[Dict[str, Any]], existing: Dict[str, str],
+                         sample_shown: List[bool]) -> Tuple[int, int]:
+    """Dry run: report what would be embedded for this batch, without calling Gemini or the DB.
+    Returns (would_insert, would_update). Prints one sample combined text per source."""
+    would_insert = sum(1 for c in courses if c.get("identifier") not in existing)
+    would_update = len(courses) - would_insert
+    print(f"[dry run] Would embed {len(courses)} {label}(s): "
+          f"{would_insert} new, {would_update} changed.")
+    if courses and not sample_shown[0]:
+        sample = courses[0]
+        print(f"  --- sample {label}: {sample.get('identifier')} ---")
+        print(f"  name:          {(sample.get('name') or '')[:80]}")
+        print(f"  source:        {sample.get('source')}")
+        print(f"  organisation:  {sample.get('organisation')}")
+        print(f"  proficiency_level: {normalise_level(sample.get('proficiencyLevel'))}")
+        print(f"  combined text: {build_combined_text(sample)[:300]}")
+        sample_shown[0] = True
+    return would_insert, would_update
 
 
 async def delete_identifiers(pool: asyncpg.Pool, identifiers: List[str]) -> int:
@@ -584,7 +620,7 @@ async def delete_identifiers(pool: asyncpg.Pool, identifiers: List[str]) -> int:
         return 0
     async with pool.acquire() as conn:
         result = await conn.execute(
-            "DELETE FROM course_metadata_weightage WHERE identifier = ANY($1::text[]);",
+            "DELETE FROM course_metadata_weightage_v2 WHERE identifier = ANY($1::text[]);",
             identifiers
         )
     return int(result.split()[-1])
@@ -599,6 +635,8 @@ async def process_marketplace_content(pool: asyncpg.Pool, existing: Dict[str, st
     total_updated = 0
     total_skipped = 0
     total_deleted = 0
+
+    sample_shown = [False]
 
     async def process_with_semaphore(course):
         async with semaphore:
@@ -618,11 +656,15 @@ async def process_marketplace_content(pool: asyncpg.Pool, existing: Dict[str, st
         # Only live (isActive == true) content is kept; drop any inactive ones already stored.
         inactive = [i["contentId"] for i in items if i.get("isActive") is not True and i.get("contentId")]
         if inactive:
-            deleted = await delete_identifiers(pool, inactive)
+            if DRY_RUN:
+                deleted = sum(1 for ident in inactive if ident in existing)
+                print(f"[dry run] Inactive: {len(inactive)} item(s), {deleted} would be removed from DB.")
+            else:
+                deleted = await delete_identifiers(pool, inactive)
+                print(f"Inactive: {len(inactive)} item(s), {deleted} removed from DB.")
             total_deleted += deleted
             for ident in inactive:
                 existing.pop(ident, None)
-            print(f"Inactive: {len(inactive)} item(s), {deleted} removed from DB.")
 
         courses_to_process = []
         for item in items:
@@ -636,7 +678,13 @@ async def process_marketplace_content(pool: asyncpg.Pool, existing: Dict[str, st
             else:
                 courses_to_process.append(course)
 
-        if courses_to_process:
+        if courses_to_process and DRY_RUN:
+            ins, upd = report_dry_run_batch("marketplace item", courses_to_process, existing, sample_shown)
+            total_inserted += ins
+            total_updated += upd
+            for c in courses_to_process:
+                existing[c["identifier"]] = str(c["versionKey"]) if c["versionKey"] else None
+        elif courses_to_process:
             tasks = [process_with_semaphore(course) for course in courses_to_process]
             results = await asyncio.gather(*tasks, return_exceptions=True)
 
@@ -670,9 +718,17 @@ async def main():
         pool = await asyncpg.create_pool(DATABASE_URL, min_size=2, max_size=10)
         print("Database connection pool established successfully.")
 
-        await create_table_and_extension(pool)
-
-        existing = await fetch_existing_identifiers(pool)
+        if DRY_RUN:
+            print("\n***** DRY RUN — no Gemini calls, no DB changes. Pass --execute to run for real. *****")
+            if await table_exists(pool):
+                existing = await fetch_existing_identifiers(pool)
+            else:
+                print("[dry run] Table course_metadata_weightage_v2 does not exist yet; "
+                      "it would be created. Every course counts as new.")
+                existing = {}
+        else:
+            await create_table_and_extension(pool)
+            existing = await fetch_existing_identifiers(pool)
         print(f"Found {len(existing)} already-processed courses in DB.")
 
         offset = 0
@@ -680,6 +736,7 @@ async def main():
         total_updated = 0
         total_skipped = 0
         semaphore = asyncio.Semaphore(CONCURRENCY)
+        sample_shown = [False]
 
         async def process_with_semaphore(course):
             async with semaphore:
@@ -713,7 +770,13 @@ async def main():
             if skipped_this_batch:
                 print(f"Skipping {skipped_this_batch} up-to-date course(s).")
 
-            if courses_to_process:
+            if courses_to_process and DRY_RUN:
+                ins, upd = report_dry_run_batch("KB course", courses_to_process, existing, sample_shown)
+                total_inserted += ins
+                total_updated += upd
+                for c in courses_to_process:
+                    existing[c.get("identifier")] = str(c["versionKey"]) if c.get("versionKey") else None
+            elif courses_to_process:
                 tasks = [process_with_semaphore(course) for course in courses_to_process]
                 results = await asyncio.gather(*tasks, return_exceptions=True)
 
@@ -737,16 +800,27 @@ async def main():
             if offset >= total_count:
                 break
 
+        verb = "Would insert" if DRY_RUN else "Inserted"
+        upd_verb = "Would update" if DRY_RUN else "Updated"
+        del_verb = "Would delete" if DRY_RUN else "Deleted"
+        tag = "[dry run] " if DRY_RUN else ""
+
         if not SKIP_KB:
-            print(f"\n===== Done. Inserted: {total_inserted} | Updated: {total_updated} | Skipped (up-to-date): {total_skipped} =====")
+            print(f"\n===== {tag}Done. {verb}: {total_inserted} | {upd_verb}: {total_updated} | "
+                  f"Skipped (up-to-date): {total_skipped} =====")
 
         if SKIP_MARKETPLACE:
             print("\n===== Skipping marketplace content (--skip marketplace) =====")
         else:
             print("\n===== Processing marketplace content =====")
             m_ins, m_upd, m_skip, m_del = await process_marketplace_content(pool, existing, semaphore)
-            print(f"\n===== Marketplace done. Inserted: {m_ins} | Updated: {m_upd} | "
-                  f"Skipped (up-to-date): {m_skip} | Deleted (inactive): {m_del} =====")
+            print(f"\n===== {tag}Marketplace done. {verb}: {m_ins} | {upd_verb}: {m_upd} | "
+                  f"Skipped (up-to-date): {m_skip} | {del_verb} (inactive): {m_del} =====")
+
+        if DRY_RUN:
+            print("\n[dry run] Skipping index creation. Nothing was written. "
+                  "Re-run with --execute to generate embeddings and write to the DB.")
+            return
 
         print("\nCreating text search indexes (GIN)...")
         await create_text_search_indexes(pool)

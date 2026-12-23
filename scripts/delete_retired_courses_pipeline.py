@@ -1,7 +1,7 @@
 """
 Delete retired courses pipeline.
 
-Fetches all course identifiers currently stored in `course_metadata_weightage`,
+Fetches all course identifiers currently stored in `course_metadata_weightage_v2`,
 checks the KB content search API for which of those are now "Retired", and
 deletes the matching rows from the table.
 
@@ -69,7 +69,7 @@ _load_dotenv()  # so _require_env() below can read values populated from .env
 
 def _parse_args():
     parser = argparse.ArgumentParser(
-        description="Delete retired courses from course_metadata_weightage."
+        description="Delete retired courses from course_metadata_weightage_v2."
     )
     parser.add_argument(
         "--identifier-batch-size", type=int, default=None,
@@ -112,7 +112,7 @@ async def fetch_all_db_identifiers(pool: asyncpg.Pool) -> List[str]:
         rows = await conn.fetch(
             """
             SELECT identifier
-            FROM course_metadata_weightage
+            FROM course_metadata_weightage_v2
             WHERE identifier IS NOT NULL
               AND btrim(identifier) <> ''
             """
@@ -176,7 +176,7 @@ async def delete_identifiers(conn: asyncpg.Connection, identifiers: List[str]) -
         return 0
 
     result = await conn.execute(
-        "DELETE FROM course_metadata_weightage WHERE identifier = ANY($1::text[])",
+        "DELETE FROM course_metadata_weightage_v2 WHERE identifier = ANY($1::text[])",
         identifiers,
     )
     # result format: "DELETE <count>"
@@ -204,7 +204,7 @@ async def main() -> None:
                 async with pool.acquire() as conn:
                     async with conn.transaction():
                         deleted = await delete_identifiers(conn, to_delete)
-                print(f"Deleted {deleted} rows from course_metadata_weightage.")
+                print(f"Deleted {deleted} rows from course_metadata_weightage_v2.")
             else:
                 print("Nothing to delete.")
 
