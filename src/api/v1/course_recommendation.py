@@ -437,7 +437,7 @@ async def process_recommendation_task(
 
         # 4. Vector search + Postgres keyword search + competency-typed searches in parallel.
         #    Alongside these, fetch the mandatory exact matches: courses matching a
-        #    Behavioural/Functional competency on course_level + theme + sub_theme together.
+        #    Behavioural/Functional competency on proficiency_level + theme + sub_theme together.
         #    These are guaranteed inclusions, independent of similarity ranking.
         exact_match_task = crud_recommended_course.fetch_exact_level_competency_matches(
             combined_emb=comb_emb,
@@ -564,7 +564,7 @@ async def process_recommendation_task(
                 f"Course Name: {c['name']} | "
                 f"Course Description: {getattr(meta, 'description', None)} | "
                 f"Course Keywords: {getattr(meta, 'keywords', None)} | "
-                f"Course Level: {getattr(meta, 'course_level', None) or 'N/A'} | "
+                f"Proficiency Level: {getattr(meta, 'proficiency_level', None) or 'N/A'} | "
                 f"Similarity: {c['distance']:.4f} | "
                 f"Organisation: {org_info or 'N/A'} | "
                 f"Own Org: {is_own_org} | "
@@ -606,7 +606,7 @@ async def process_recommendation_task(
             if meta:
                 course["course"] = meta.name
                 course["competencies"] = meta.competencies_v6
-                course["course_level"] = meta.course_level
+                course["proficiency_level"] = meta.proficiency_level
                 course["duration"] = meta.duration
                 course["course_type"] = meta.course_type
                 _org = meta.organisation
@@ -637,7 +637,7 @@ async def process_recommendation_task(
                         "identifier": meta.identifier,
                         "course": meta.name,
                         "competencies": meta.competencies_v6,
-                        "course_level": meta.course_level,
+                        "proficiency_level": meta.proficiency_level,
                         "duration": meta.duration,
                         "course_type": meta.course_type,
                         "organisation": (
