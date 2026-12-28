@@ -84,8 +84,11 @@ class CourseCardData:
         self.course_type = course.get("course_type")
         self.provider = self._extract_provider(course)
         # Proficiency level of the course itself (Operational/Tactical/Strategic). Absent on
-        # public/general courses and on plans saved before course_level was captured.
-        self.course_level = (course.get("course_level") or "").strip() or None
+        # public/general courses and on plans saved before the level was captured. Plans
+        # saved before the rename carry it as "course_level", so fall back to that key.
+        self.proficiency_level = (
+            course.get("proficiency_level") or course.get("course_level") or ""
+        ).strip() or None
         
         # Group competencies
         competencies = course.get("competencies") or course.get("competencies_v6") or []
@@ -112,7 +115,7 @@ class CourseCardData:
             "relevancy": self.relevancy,
             "is_public": self.is_public,
             "course_type": self.course_type,
-            "course_level": self.course_level,
+            "proficiency_level": self.proficiency_level,
             "functional": self.functional,
             "domain": self.domain,
             "behavioral": self.behavioral,

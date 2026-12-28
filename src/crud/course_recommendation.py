@@ -361,7 +361,7 @@ class CRUDRecommendedCourse:
     ) -> Dict[str, List[Dict[str, Any]]]:
         """
         Find courses that match a designation competency on ALL THREE attributes:
-        course_level == proficiency_level, competencyThemeName == theme, and
+        course proficiency_level == designation proficiency_level, competencyThemeName == theme, and
         competencySubThemeName == sub_theme.
 
         These are the mandatory exact matches: a course satisfying all three MUST reach
@@ -393,7 +393,7 @@ class CRUDRecommendedCourse:
             SELECT identifier, name,
                    (1.0 - (combined_embedding <=> CAST(:emb AS vector))) AS score
             FROM public.course_metadata_weightage_v2
-            WHERE lower(btrim(course_level)) = lower(btrim(:level))
+            WHERE lower(btrim(proficiency_level)) = lower(btrim(:level))
               AND EXISTS (
                 SELECT 1
                 FROM jsonb_array_elements(competencies_v6) AS comp
@@ -438,7 +438,7 @@ class CRUDRecommendedCourse:
     async def fetch_course_metadata(self, identifiers_str: str) -> Dict[str, Dict[str, Any]]:
         """Fetches competencies, duration, and organisation for a list of course identifiers."""
         competencies_query = text(f"""
-            SELECT identifier, competencies_v6, duration, organisation, keywords, description, name, course_type,course_level
+            SELECT identifier, competencies_v6, duration, organisation, keywords, description, name, course_type, proficiency_level
             FROM public.course_metadata_weightage_v2
             WHERE identifier IN ({identifiers_str});
             """)

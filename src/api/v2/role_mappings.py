@@ -147,7 +147,7 @@ async def process_role_mapping_task(
             logger.error(f"Failed to update error status for role mapping {placeholder_id} job: {inner_e}")
 
 # Role Mapping APIs
-@router.post("/role-mapping/generate", response_model=RoleMappingBackgroundResponse, status_code=status.HTTP_202_ACCEPTED)
+@router.post("/role-mapping/generate", response_model=RoleMappingBackgroundResponse, status_code=status.HTTP_202_ACCEPTED, deprecated=True)
 async def generate_role_mapping(
     background_tasks: BackgroundTasks,
     org_type: OrgType = Form(..., description="Organization type: ministry or state"),
@@ -160,6 +160,8 @@ async def generate_role_mapping(
     current_user: User = Depends(get_current_active_user)
 ):
     """
+    **Deprecated:** use `POST /api/v3/role-mapping/generate` instead.
+
     Generate role mapping based on state/center data, department, and sector.
     Uses AI to analyze ACBP plan and work allocation data to generate designations, roles, activities, and competencies.
     """

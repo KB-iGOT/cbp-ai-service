@@ -146,7 +146,7 @@ async def process_role_mapping_task(
             logger.error(f"Failed to update error status for role mapping {placeholder_id} job: {inner_e}")
 
 # Role Mapping APIs
-@router.post("/role-mapping/generate", response_model=RoleMappingBackgroundResponse, status_code=status.HTTP_202_ACCEPTED)
+@router.post("/role-mapping/generate", response_model=RoleMappingBackgroundResponse, status_code=status.HTTP_202_ACCEPTED, deprecated=True)
 async def generate_role_mapping(
     background_tasks: BackgroundTasks,
     state_center_id: str = Form(..., description="ID of the associated state/center"),
@@ -160,6 +160,8 @@ async def generate_role_mapping(
     current_user: User = Depends(get_current_active_user)
 ):
     """
+    **Deprecated:** use `POST /api/v3/role-mapping/generate` instead.
+
     Generate role mapping based on state/center data, department, and sector.
     Uses AI to analyze ACBP plan and work allocation data to generate designations, roles, activities, and competencies.
     """
@@ -465,12 +467,14 @@ async def match_designations_with_igot(
             detail="Failed to match designations"
         )
 
-@router.post("/role-mapping/add-designation", response_model=RoleMappingWithoutCBP, status_code=status.HTTP_201_CREATED)
+@router.post("/role-mapping/add-designation", response_model=RoleMappingWithoutCBP, status_code=status.HTTP_201_CREATED, deprecated=True)
 async def add_designation_to_role_mapping(
     request: AddDesignationToRoleMappingRequest, db: AsyncSession = Depends(get_db_session),
     current_user: User = Depends(get_current_active_user)
     ):
     """
+    **Deprecated:** use `POST /api/v2/role-mapping/add-designation` instead.
+
     Add a new designation by copying from an existing role mapping
 
     Args:

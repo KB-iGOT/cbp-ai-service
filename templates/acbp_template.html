@@ -2006,7 +2006,7 @@
                           src="https://portal.igotkarmayogi.gov.in/training-pla-ai/assets/icons/course.svg"> Course
                       </div>
                       <div class="course-badges">
-                      {% if course.course_level %}<div class="course-level-pill course-level-{{ course.course_level | lower }}">{{ course.course_level }}</div>{% endif %}
+                      {% if course.proficiency_level %}<div class="course-level-pill course-level-{{ course.proficiency_level | lower }}">{{ course.proficiency_level }}</div>{% endif %}
                       <div>
                         <div class="ai-green">
                           {% if course.is_public %}

@@ -3,7 +3,7 @@ Remove retired courses (by content_id) from the CBP database.
 
 Every content_id in the input CSV is removed -- nothing is replaced or added -- from:
 
-    1. course_metadata_weightage   matching rows are DELETED, so the course can no longer be
+    1. course_metadata_weightage_v2 matching rows are DELETED, so the course can no longer be
                                    recommended. Done first, so a recommendation run during the
                                    cleanup cannot bring it back.
     2. recommended_courses         filtered_courses[] entries (actual_courses is left as is)
@@ -22,7 +22,8 @@ Performance and DB load (sized for 60k+ affected rows and thousands of content_i
   - The content_ids are put into the scan SQL as a constant array, never as a bind parameter.
     Postgres (14+) hashes a constant array, so each JSON entry costs one hash lookup; a parameter
     can end up in a generic plan that compares every entry against every id -- measured on 60k
-    rows x 40 entries x 6k ids: 2.5s vs 425s. Only validated do_ ids (letters, digits, '_') are inlined, so
+    rows x 40 entries x 6k ids: 2.5s vs 425s. Only validated do_ ids (letters, digits, '_', and an
+    optional '.img' suffix) are inlined, so
     the SQL cannot be injected into.
   - Rows are re-read, rewritten and updated in batches of --batch-size, each batch on --execute in
     its own short transaction locking only its own rows (SELECT ... FOR UPDATE), with --pause
@@ -38,7 +39,8 @@ Performance and DB load (sized for 60k+ affected rows and thousands of content_i
 
 Without --execute the run is a dry run: same scans and counts, no DELETE or UPDATE.
 
-Input:  CSV with a 'content_id' column (other columns ignored). Invalid (non do_) and repeated
+Input:  CSV with a 'content_id' column (other columns ignored). Ids with a '.img' suffix (e.g.
+        do_123.img) are accepted and matched as written. Invalid (non do_) and repeated
         content_ids are skipped and reported.
 Output: outcome CSV next to the input (or --out) -- one row per content_id with its status and
         per-table counts; log under scripts/logs/ -- progress, summary and one line per changed DB
@@ -79,7 +81,7 @@ RUN_TIMESTAMP = datetime.now().strftime("%Y%m%d_%H%M%S")
 
 logger = logging.getLogger(SCRIPT_NAME)
 
-METADATA_TABLE = "course_metadata_weightage"
+METADATA_TABLE = "course_metadata_weightage_v2"
 APPROVAL_TABLE = "approval_request_items"
 TABLES = [METADATA_TABLE, "recommended_courses", "suggested_courses", "cbp_plans", APPROVAL_TABLE]
 
@@ -94,7 +96,9 @@ async def _begin_write(conn) -> None:
     """First statement of every write transaction (see module docstring)."""
     await conn.execute(f"SET LOCAL lock_timeout = '{LOCK_TIMEOUT}'")
 TARGET_IDS = "__TARGET_IDS__"  # replaced in scan SQL by the constant id array
-CONTENT_ID_RE = re.compile(r"^do_\w+$")
+# do_ ids, optionally with the ".img" suffix of a draft (image) copy, e.g. do_123.img.
+# Only letters, digits, '_' and that one ".img" are allowed, so an id is safe to inline in SQL.
+CONTENT_ID_RE = re.compile(r"^do_\w+(\.img)?$")
 
 
 def _load_dotenv() -> None:
@@ -431,7 +435,7 @@ def configure_logging(log_file: Path) -> None:
 
 def _parse_args():
     parser = argparse.ArgumentParser(
-        description="Remove courses (by content_id) from course_metadata_weightage, "
+        description="Remove courses (by content_id) from course_metadata_weightage_v2, "
                     "recommended_courses, suggested_courses, cbp_plans and optionally "
                     "approval_request_items.",
     )
