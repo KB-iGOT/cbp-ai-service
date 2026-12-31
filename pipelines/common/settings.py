@@ -39,7 +39,7 @@ class PipelineSettings(BaseSettings):
     KAFKA_SSL_CAFILE: str = ""
 
     # ── Kafka consumer behaviour ─────────────────────────────────────────────
-    KAFKA_CONSUMER_GROUP_PREFIX: str = "cbp-ai"
+    KAFKA_CONSUMER_GROUP_PREFIX: str = "aicbp"
     KAFKA_AUTO_OFFSET_RESET: str = "earliest"
     KAFKA_MAX_POLL_RECORDS: int = 50
     KAFKA_POLL_TIMEOUT_MS: int = 1000
@@ -49,7 +49,8 @@ class PipelineSettings(BaseSettings):
 
     # ── Topics ────────────────────────────────────────────────────────────────
     # content_pipeline: course PUBLISHED / UPDATED / RETIRED events
-    KAFKA_CONTENT_TOPIC: str = "local.content.events"
+    # Naming convention: {ENVIRONMENT}.aicbp.content.events, e.g. dev.aicbp.content.events
+    KAFKA_CONTENT_TOPIC: str = "local.aicbp.content.events"
 
     # ── Processing ────────────────────────────────────────────────────────────
     PIPELINE_CONCURRENCY: int = Field(default=10, description="Events handled in parallel within a batch")

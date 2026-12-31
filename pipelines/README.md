@@ -47,7 +47,7 @@ Currently **1 pipeline** and **1 job** are available:
 
 | Pipeline | Topic setting (default) | Consumer group | DLQ topic | Needs Gemini |
 |---|---|---|---|---|
-| `content_pipeline` | `KAFKA_CONTENT_TOPIC` (`local.content.events`) | `cbp-ai.content_pipeline` | `cbp-ai.content_pipeline.dlq` | Yes (PUBLISHED / UPDATED only) |
+| `content_pipeline` | `KAFKA_CONTENT_TOPIC` (`local.aicbp.content.events`) | `aicbp.content_pipeline` | `aicbp.content_pipeline.dlq` | Yes (PUBLISHED / UPDATED only) |
 
 | `operationType` | What it does |
 |---|---|
@@ -57,7 +57,7 @@ Currently **1 pipeline** and **1 job** are available:
 
 | Job | Consumer group | What it does |
 |---|---|---|
-| `replay_dlq` | `cbp-ai.content_pipeline.dlq-replay` | Sends messages from the DLQ topic back to their source topic, with loop protection |
+| `replay_dlq` | `aicbp.content_pipeline.dlq-replay` | Sends messages from the DLQ topic back to their source topic, with loop protection |
 
 List them from the code:
 
@@ -81,7 +81,7 @@ flowchart LR
 
     subgraph Kafka["Kafka"]
         T[("content topic")]
-        D[("cbp-ai.content_pipeline.dlq")]
+        D[("aicbp.content_pipeline.dlq")]
     end
 
     subgraph Workers["cbp-ai-service container"]
@@ -119,7 +119,7 @@ flowchart LR
 flowchart LR
     T[["content topic"]] --> P["content_pipeline"]
     P -- "processed" --> OK(["offset committed"])
-    P -- "invalid message: at once<br/>other errors: after 4 attempts" --> DLQ[["cbp-ai.content_pipeline.dlq"]]
+    P -- "invalid message: at once<br/>other errors: after 4 attempts" --> DLQ[["aicbp.content_pipeline.dlq"]]
     DLQ --> RJ["replay_dlq job<br/>(run by hand after a fix)"]
     RJ -- "send back" --> T
 
@@ -245,9 +245,9 @@ The course table is fixed in code (`COURSE_TABLE = "course_metadata_weightage_v2
 
 | Variable | Default | Notes |
 |---|---|---|
-| `KAFKA_CONTENT_TOPIC` | `local.content.events` | Topic `content_pipeline` reads: course `PUBLISHED` / `UPDATED` / `RETIRED` events. Every other message is dead-lettered as `InvalidEventError` |
-| `KAFKA_CONSUMER_GROUP_PREFIX` | `cbp-ai` | Consumer group is `<prefix>.<pipeline>`: `cbp-ai.content_pipeline` |
-| `KAFKA_DLQ_TOPIC_TEMPLATE` | `{prefix}.{pipeline}.dlq` | `cbp-ai.content_pipeline.dlq` |
+| `KAFKA_CONTENT_TOPIC` | `local.aicbp.content.events` | Naming convention `{ENVIRONMENT}.aicbp.content.events` (e.g. `dev.aicbp.content.events`). Topic `content_pipeline` reads: course `PUBLISHED` / `UPDATED` / `RETIRED` events. Every other message is dead-lettered as `InvalidEventError` |
+| `KAFKA_CONSUMER_GROUP_PREFIX` | `aicbp` | Consumer group is `<prefix>.<pipeline>`: `aicbp.content_pipeline` |
+| `KAFKA_DLQ_TOPIC_TEMPLATE` | `{prefix}.{pipeline}.dlq` | `aicbp.content_pipeline.dlq` |
 
 ### Kafka connection and consumer
 
@@ -336,7 +336,7 @@ Export in the shell so your `.env` stays untouched (exports win over `.env`):
 export DATABASE_URL=postgresql://localhost:5432/cbp_local
 export KAFKA_BOOTSTRAP_SERVERS=localhost:9092
 export KAFKA_SECURITY_PROTOCOL=PLAINTEXT              # in case .env has a remote cluster's SASL settings
-export KAFKA_CONTENT_TOPIC=local.content.events
+export KAFKA_CONTENT_TOPIC=local.aicbp.content.events
 export KB_BASE_URL=https://<kb-host>
 export KB_AUTH_TOKEN="Bearer <token>"
 export GOOGLE_API_KEY=<gemini-key>
@@ -355,8 +355,8 @@ Expected start-up log:
 
 ```
 INFO [cbp_pipelines.schema] Schema for course_metadata_weightage_v2 is ready
-INFO [cbp_pipelines.runner] Starting content_pipeline (group=cbp-ai.content_pipeline, dlq=cbp-ai.content_pipeline.dlq)
-INFO [cbp_pipelines.content_pipeline.worker] Consuming local.content.events
+INFO [cbp_pipelines.runner] Starting content_pipeline (group=aicbp.content_pipeline, dlq=aicbp.content_pipeline.dlq)
+INFO [cbp_pipelines.content_pipeline.worker] Consuming local.aicbp.content.events
 ```
 
 Stop with `Ctrl+C`: the worker finishes the batch it is processing, commits, and exits.
@@ -407,7 +407,7 @@ run the API in the container:
 DATABASE_URL=postgresql://<your-mac-user>@host.docker.internal:5432/cbp_local
 KAFKA_BOOTSTRAP_SERVERS=host.docker.internal:29092
 KAFKA_SECURITY_PROTOCOL=PLAINTEXT
-KAFKA_CONTENT_TOPIC=local.content.events
+KAFKA_CONTENT_TOPIC=local.aicbp.content.events
 KB_BASE_URL=https://<kb-host>
 KB_AUTH_TOKEN=Bearer <token>
 GOOGLE_API_KEY=<gemini-key>
@@ -443,14 +443,14 @@ Run these from the Kafka folder. On a remote cluster, replace `localhost:9092` a
 
 ```bash
 # Content topic
-bin/kafka-topics.sh --bootstrap-server localhost:9092 --create --topic local.content.events --partitions 3
+bin/kafka-topics.sh --bootstrap-server localhost:9092 --create --topic local.aicbp.content.events --partitions 3
 
-# DLQ topic, named cbp-ai.<pipeline>.dlq
-bin/kafka-topics.sh --bootstrap-server localhost:9092 --create --topic cbp-ai.content_pipeline.dlq
+# DLQ topic, named aicbp.<pipeline>.dlq
+bin/kafka-topics.sh --bootstrap-server localhost:9092 --create --topic aicbp.content_pipeline.dlq
 
 # Check
 bin/kafka-topics.sh --bootstrap-server localhost:9092 --list
-bin/kafka-topics.sh --bootstrap-server localhost:9092 --describe --topic local.content.events
+bin/kafka-topics.sh --bootstrap-server localhost:9092 --describe --topic local.aicbp.content.events
 ```
 
 Partitions limit parallelism: replicas beyond the topic's partition count sit idle.
@@ -475,7 +475,7 @@ uv run python pipelines/scripts/publish_test_event.py --identifier do_12345 --op
 **Console producer** with a key (`Ctrl+D` to exit):
 
 ```bash
-bin/kafka-console-producer.sh --bootstrap-server localhost:9092 --topic local.content.events \
+bin/kafka-console-producer.sh --bootstrap-server localhost:9092 --topic local.aicbp.content.events \
   --property parse.key=true --property key.separator='|'
 ```
 
@@ -485,7 +485,7 @@ do_12345|{"identifier":"do_12345","operationType":"UPDATED","objectType":"Collec
 do_12345|{"identifier":"do_12345","operationType":"RETIRED","objectType":"Collection","primaryCategory":"Course","courseCategory":"Course","contentType":"Course","status":"Retired","versionKey":"1797577041409"}
 ```
 
-**Test the validation** (each of these lands in `cbp-ai.content_pipeline.dlq` as
+**Test the validation** (each of these lands in `aicbp.content_pipeline.dlq` as
 `InvalidEventError`, without retries):
 
 ```bash
@@ -507,7 +507,7 @@ to see the headers.
 ### Read a topic
 
 ```bash
-bin/kafka-console-consumer.sh --bootstrap-server localhost:9092 --topic local.content.events \
+bin/kafka-console-consumer.sh --bootstrap-server localhost:9092 --topic local.aicbp.content.events \
   --from-beginning --property print.key=true
 ```
 
@@ -521,7 +521,7 @@ Each message is logged as received, then each event logs one outcome line and ea
 summary:
 
 ```
-INFO [cbp_pipelines.content_pipeline.worker] Received local.content.events[0]@42 key=do_12345 value={"identifier":"do_12345","operationType":"PUBLISHED",...}
+INFO [cbp_pipelines.content_pipeline.worker] Received local.aicbp.content.events[0]@42 key=do_12345 value={"identifier":"do_12345","operationType":"PUBLISHED",...}
 INFO [cbp_pipelines.content_pipeline.worker] do_12345 (PUBLISHED) -> inserted
 INFO [cbp_pipelines.content_pipeline.worker] do_67890 (RETIRED) -> deleted (course_metadata_weightage_v2 1 row(s); references: cbp_plans 7/7 (rows/entries))
 INFO [cbp_pipelines.content_pipeline.worker] Batch of 3 message(s): dead_lettered=1, deleted=1, inserted=1
@@ -547,7 +547,7 @@ WHERE identifier = 'do_12345';
 ### Consumer lag (how far behind the pipeline is)
 
 ```bash
-bin/kafka-consumer-groups.sh --bootstrap-server localhost:9092 --describe --group cbp-ai.content_pipeline
+bin/kafka-consumer-groups.sh --bootstrap-server localhost:9092 --describe --group aicbp.content_pipeline
 ```
 
 The `LAG` column is the number of unprocessed messages per partition.
@@ -585,7 +585,7 @@ The original key and value, unchanged, plus these headers:
 ### View DLQ messages
 
 ```bash
-bin/kafka-console-consumer.sh --bootstrap-server localhost:9092 --topic cbp-ai.content_pipeline.dlq \
+bin/kafka-console-consumer.sh --bootstrap-server localhost:9092 --topic aicbp.content_pipeline.dlq \
   --from-beginning --property print.headers=true --property print.key=true
 ```
 
@@ -604,7 +604,7 @@ uv run python -m pipelines.jobs.replay_dlq content_pipeline
 
 # Options
 uv run python -m pipelines.jobs.replay_dlq content_pipeline --max-messages 100
-uv run python -m pipelines.jobs.replay_dlq content_pipeline --target-topic local.content.events
+uv run python -m pipelines.jobs.replay_dlq content_pipeline --target-topic local.aicbp.content.events
 ```
 
 | Option | Default | Meaning |
@@ -616,7 +616,7 @@ uv run python -m pipelines.jobs.replay_dlq content_pipeline --target-topic local
 
 How it works:
 
-* It uses its own consumer group, `cbp-ai.content_pipeline.dlq-replay`, so it remembers what it
+* It uses its own consumer group, `aicbp.content_pipeline.dlq-replay`, so it remembers what it
   already replayed. Messages stay in the DLQ topic (until Kafka retention removes them); the job
   only moves its own position forward.
 * **One pass per run:** only messages that were in the DLQ when the job started are replayed. A
@@ -698,7 +698,7 @@ groups:
       - alert: CbpAiPipelineLagHigh
         expr: |
           sum by (consumergroup) (
-            kafka_consumergroup_lag{consumergroup="cbp-ai.content_pipeline"}
+            kafka_consumergroup_lag{consumergroup="aicbp.content_pipeline"}
           ) > 500
         for: 15m
         labels:
@@ -898,7 +898,7 @@ spec:
 
 **Scaling and resources:**
 
-* Every replica is also a Kafka consumer in `cbp-ai.content_pipeline`. Replicas beyond the topic's
+* Every replica is also a Kafka consumer in `aicbp.content_pipeline`. Replicas beyond the topic's
   partition count are idle consumers (harmless). Set `RUN_PIPELINES=false` on a Deployment that
   shouldn't consume.
 * Each replica runs at most one retirement clean-up at a time; more replicas mean more concurrent
@@ -944,11 +944,11 @@ Stop the consumers first (a group can only be reset while it has no active membe
 
 ```bash
 # Skip everything and start from new messages only
-bin/kafka-consumer-groups.sh --bootstrap-server <brokers> --group cbp-ai.content_pipeline \
+bin/kafka-consumer-groups.sh --bootstrap-server <brokers> --group aicbp.content_pipeline \
   --topic <topic> --reset-offsets --to-latest --execute
 
 # Reprocess since a point in time
-bin/kafka-consumer-groups.sh --bootstrap-server <brokers> --group cbp-ai.content_pipeline \
+bin/kafka-consumer-groups.sh --bootstrap-server <brokers> --group aicbp.content_pipeline \
   --topic <topic> --reset-offsets --to-datetime 2026-12-01T00:00:00.000 --execute
 ```
 
@@ -978,7 +978,7 @@ the repository's `scripts/course_embedding_pipeline_v2.py`, switch the API to it
 | `extension "vector" is not available` | pgvector not installed for this Postgres | `brew install pgvector` (matching Postgres version) |
 | Container exits right after start with `[ERROR] A process exited` | The pipeline (or API) crashed, e.g. Kafka unreachable at startup or KB token rejected | Read the lines just above it; set `RUN_PIPELINES=false` to run the API alone meanwhile |
 | Container can't reach Kafka / `localhost:9092` refused | `localhost` is the container | Use the `DOCKER` listener: `host.docker.internal:29092` |
-| `replay_dlq` says `nothing to replay` | DLQ empty, or everything already replayed by `cbp-ai.content_pipeline.dlq-replay` | Check with the console consumer |
+| `replay_dlq` says `nothing to replay` | DLQ empty, or everything already replayed by `aicbp.content_pipeline.dlq-replay` | Check with the console consumer |
 | Pod restarted by liveness probe while busy | Batch slower than the heartbeat threshold (often many retirements) | Lower `KAFKA_MAX_POLL_RECORDS` or raise the threshold |
 | Rebalances and the same messages reprocessed | Batch longer than `KAFKA_MAX_POLL_INTERVAL_MS` | Lower `KAFKA_MAX_POLL_RECORDS` or raise the interval |
 | `too many connections` from Postgres | Too many pods × `DB_POOL_MAX_SIZE` | Lower the pool size or replicas |
@@ -1024,9 +1024,9 @@ the repository's `scripts/course_embedding_pipeline_v2.py`, switch the API to it
 
 2. Add `KAFKA_MY_TOPIC: str = ""` to `pipelines/common/settings.py`.
 3. Register the class in `pipelines/registry.py`.
-4. Create its topic and its DLQ topic `cbp-ai.my_pipeline.dlq`.
+4. Create its topic and its DLQ topic `aicbp.my_pipeline.dlq`.
 5. Add it to `PIPELINES` (e.g. `PIPELINES="content_pipeline my_pipeline"`); `start_combined.sh`
    starts one process per name.
 
-Retries, DLQ, commits, dedupe, heartbeat and the DLQ alerts (they match every `cbp-ai.*.dlq`
+Retries, DLQ, commits, dedupe, heartbeat and the DLQ alerts (they match every `aicbp.*.dlq`
 topic) come for free; the pipeline only decides what to do with one event.

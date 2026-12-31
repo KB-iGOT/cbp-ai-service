@@ -303,7 +303,7 @@ indexes if missing, and adds any missing metadata columns and indexes to an exis
 ## 6. Failure handling
 
 No message is dropped: each one is either processed or ends up in the dead-letter topic
-`cbp-ai.content_pipeline.dlq`.
+`aicbp.content_pipeline.dlq`.
 
 | Situation | Retried? | What happens |
 |---|---|---|
