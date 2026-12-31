@@ -48,7 +48,6 @@ class PipelineWorker:
                     max_records=self.settings.KAFKA_MAX_POLL_RECORDS,
                 )
                 if self.heartbeat:
-                    self.log.debug("Hearbeat logged")
                     self.heartbeat.beat()
                 records = [record for partition_records in batch.values() for record in partition_records]
                 if not records:

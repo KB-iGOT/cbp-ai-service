@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 from pipelines.common.kafka.dlq import DeadLetterPublisher, replay_count
 from pipelines.jobs.replay_dlq import replay
 
-DLQ = "cbp-ai.content_pipeline.dlq"
+DLQ = "aicbp.content_pipeline.dlq"
 SOURCE = "course-events"
 
 
