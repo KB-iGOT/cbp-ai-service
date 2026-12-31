@@ -2,7 +2,7 @@ import uuid
 import math
 from datetime import date, datetime, time
 from typing import Optional
-from fastapi import APIRouter, BackgroundTasks, Body, Depends, HTTPException, Query, status
+from fastapi import APIRouter, BackgroundTasks, Body, Depends, HTTPException, Query, Request, status
 from pydantic import json
 from sqlalchemy import and_
 from sqlalchemy.future import select
@@ -17,6 +17,12 @@ from ...models.role_mapping import RoleMapping, ProcessingStatus
 from ...models.approval_request import ApprovalRequestItem
 from ...schemas.comman import ApprovalStatus
 from ...crud.approval_request import crud_approval_request
+from ...models.marketplace_acknowledgement import AckStage
+from ...services.marketplace_ack_service import (
+    ApprovalItemCourses,
+    cbp_user_actor,
+    record_approval_acks,
+)
 from ...schemas.approval_request import (
     SendForApprovalRequest,
     SendForApprovalResponse,
@@ -45,6 +51,7 @@ router = APIRouter(prefix="/approval-requests", tags=["Approval Requests"])
 async def send_for_approval(
     request: SendForApprovalRequest,
     background_tasks: BackgroundTasks,
+    http_request: Request,
     db: AsyncSession = Depends(get_db_session),
     current_user: User = Depends(get_current_active_user)
 ):
@@ -109,9 +116,13 @@ async def send_for_approval(
             )
 
         # ── Step 6: Create snapshot items ──
+        # Ids are generated up front so the marketplace acknowledgement rows can
+        # reference the request and its items before they are inserted.
+        approval_request_id = uuid.uuid4()
         items = []
         for rm in role_mappings:
             item = ApprovalRequestItem(
+                id=uuid.uuid4(),
                 source_role_mapping_id=rm.id,
                 designation_name=rm.designation_name,
                 wing_division_section=getattr(rm, "wing_division_section", None),
@@ -127,6 +138,7 @@ async def send_for_approval(
                         "role_mapping_id": str(plan.role_mapping_id),
                         "recommended_course_id": str(plan.recommended_course_id) if plan.recommended_course_id else None,
                         "selected_courses": plan.selected_courses or [],
+                        "marketplace_ack_id": str(plan.marketplace_ack_id) if plan.marketplace_ack_id else None,
                         "created_at": plan.created_at.isoformat() if plan.created_at else None,
                         "updated_at": plan.updated_at.isoformat() if plan.updated_at else None,
                     }
@@ -135,6 +147,31 @@ async def send_for_approval(
                 sort_order=rm.sort_order,
             )
             items.append(item)
+
+        # ── Marketplace acknowledgement (SEND_FOR_APPROVAL) ──
+        # Any designation with marketplace courses needs the user's acknowledgement
+        # (400 with a per-designation breakdown if missing). One row per such
+        # designation on every send, committed together with the request below.
+        rm_by_id = {rm.id: rm for rm in role_mappings}
+        ack_ids = await record_approval_acks(
+            db,
+            stage=AckStage.SEND_FOR_APPROVAL,
+            actor=cbp_user_actor(current_user.user_id, http_request),
+            approval_request_id=approval_request_id,
+            items=[
+                ApprovalItemCourses(
+                    approval_request_item_id=item.id,
+                    role_mapping_id=item.source_role_mapping_id,
+                    designation_name=item.designation_name,
+                    courses=[c for plan in (rm_by_id[item.source_role_mapping_id].cbp_plans or [])
+                             for c in (plan.selected_courses or [])],
+                )
+                for item in items
+            ],
+            acknowledged=request.marketplace_acknowledged,
+        )
+        for item in items:
+            item.submitter_ack_id = ack_ids.get(item.id)
 
         # ── Step 7: Persist ──
         state_center_name = role_mappings[0].state_center_name if role_mappings else None
@@ -151,9 +188,13 @@ async def send_for_approval(
             org_type=org_type,
             mdo_id=request.mdo_id,
             items=items,
+            request_id=approval_request_id,
         )
 
-        logger.info(f"Approval request created with {len(items)} designations")
+        logger.info(
+            f"Approval request created with {len(items)} designations, "
+            f"{len(ack_ids)} marketplace acknowledgement(s)"
+        )
 
         # Send email notification to MDO admin in background
         background_tasks.add_task(

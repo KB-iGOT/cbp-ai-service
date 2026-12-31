@@ -29,11 +29,16 @@ class CRUDApprovalRequest:
         state_center_name: str = None,
         department_name: str = None,
         org_type: str = None,
+        request_id: Optional[uuid.UUID] = None,
     ) -> ApprovalRequest:
         """
         Create a new approval request with its items (snapshots).
+
+        request_id can be given up front so rows added earlier in the same
+        transaction (marketplace acknowledgements) can reference the request.
         """
         approval_request = ApprovalRequest(
+            id=request_id or uuid.uuid4(),
             request_name=request_name,
             user_id=user_id,
             state_center_id=state_center_id,

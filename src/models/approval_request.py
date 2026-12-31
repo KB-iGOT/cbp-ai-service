@@ -6,6 +6,8 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import relationship
 from ..core.database import Base
+# Imported so the referenced table is registered in Base.metadata
+from .marketplace_acknowledgement import MarketplaceAcknowledgement  # noqa: F401
 from ..schemas.comman import ApprovalStatus
 
 class ApprovalRequest(Base):
@@ -112,6 +114,22 @@ class ApprovalRequestItem(Base):
     
     # CBP Plan snapshot
     cbp_plan_data = Column(JSON, nullable=True)
+
+    # Marketplace acknowledgements for this designation (marketplace_acknowledgements.id).
+    # submitter: CBP user at send for approval (never changed afterwards).
+    # publisher: MDO user at approve & publish (set by ai-cbp-mdo-service).
+    submitter_ack_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("marketplace_acknowledgements.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    publisher_ack_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("marketplace_acknowledgements.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
     status = Column(
         Enum(ApprovalStatus, name="approval_request_item_status_enum", create_type=True),
         nullable=False,

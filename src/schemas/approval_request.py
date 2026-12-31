@@ -27,6 +27,11 @@ class SendForApprovalRequest(BaseModel):
     role_mapping_ids: List[uuid.UUID] = Field(..., min_length=1, description="At least one role mapping must be selected")
     mdo_id: str = Field(..., min_length=1, description="MDO Admin/Leader ID who will receive the request")
     request_name: str = Field(..., min_length=1, max_length=100)
+    marketplace_acknowledged: bool = Field(
+        False,
+        description="True when the user ticked the marketplace licence acknowledgement in the pop-up. "
+                    "Required when any selected designation's plan has marketplace (Free/Paid) courses."
+    )
 
     @field_validator("request_name")
     @classmethod

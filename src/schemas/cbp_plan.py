@@ -3,16 +3,23 @@ from typing import Any, Dict, List
 from datetime import datetime
 import uuid
 
+_ACK_FIELD_DESCRIPTION = (
+    "True when the user ticked the marketplace licence acknowledgement in the pop-up. "
+    "Required only when the plan's marketplace (Free/Paid) courses changed."
+)
+
 # Schemas for CBP Plan
 class CBPPlanSaveRequest(BaseModel):
     """Schema for saving CBP plan with selected courses"""
     role_mapping_id: uuid.UUID = Field(..., description="Role mapping ID")
     recommended_course_id: uuid.UUID = Field(..., description="Role mapping ID")
     course_identifiers: List[str] = Field(..., description="List of selected course identifiers/IDs from recommendations")
+    marketplace_acknowledged: bool = Field(False, description=_ACK_FIELD_DESCRIPTION)
 
 class CBPPlanUpdateRequest(BaseModel):
     """Schema for saving CBP plan with selected courses"""
     course_identifiers: List[str] = Field(..., description="List of selected course identifiers/IDs from recommendations")
+    marketplace_acknowledged: bool = Field(False, description=_ACK_FIELD_DESCRIPTION)
 
 
 class CBPPlanDeleteResponse(BaseModel):

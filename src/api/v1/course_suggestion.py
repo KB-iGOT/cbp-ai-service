@@ -140,7 +140,7 @@ async def get_course_suggestions(
                     "courseCategory": ["Course"],
                     "identifier": suggestion.course_identifiers # Use identifiers from the database
                 },
-                "fields": ["name", "identifier", "description", "keywords", "organisation", "competencies_v6", "language", 'duration'],
+                "fields": ["name", "identifier", "description", "keywords", "organisation", "competencies_v6", "language", 'duration', "proficiencyLevel"],
                 "sortBy": {"createdOn": "Desc"},
                 "limit": len(suggestion.course_identifiers) # Set a reasonable limit to fetch all courses if needed
             }
@@ -161,6 +161,9 @@ async def get_course_suggestions(
             # Parse the JSON response
             data = response.json()
             courses_data = data.get("result", {}).get("content", [])
+            for item in courses_data:
+                # Same key recommended courses use
+                item["proficiency_level"] = item.get("proficiencyLevel")
             logger.info("Fetched existing course suggestions for a role mapping")
             return courses_data
     except HTTPException:

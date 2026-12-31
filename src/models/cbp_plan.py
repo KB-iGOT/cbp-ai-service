@@ -6,6 +6,8 @@ from sqlalchemy.sql import func
 import uuid
 
 from ..core.database import Base
+# Imported so the referenced table is registered in Base.metadata
+from .marketplace_acknowledgement import MarketplaceAcknowledgement  # noqa: F401
 
 class CBPPlan(Base):
     """CBP Plans model for storing user-selected course plans based on role mappings"""
@@ -47,7 +49,17 @@ class CBPPlan(Base):
         default=list,
         comment="JSONB: Selected course details from filtered recommendations"
     )
-    
+
+    # PLAN_SAVE acknowledgement covering the plan's current marketplace courses;
+    # NULL when the plan has no marketplace courses
+    marketplace_ack_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("marketplace_acknowledgements.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+        comment="Current marketplace acknowledgement (marketplace_acknowledgements.id)"
+    )
+
     created_at = Column(
         DateTime(timezone=True), 
         server_default=func.now(),

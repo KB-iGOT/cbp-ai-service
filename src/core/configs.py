@@ -171,6 +171,10 @@ class Settings(BaseSettings):
     
     DEFAULT_RELEVANCY_SCORE: int = 90
 
+    # Version of the marketplace licence acknowledgement text. Bump it when the
+    # wording changes: existing plans then need a fresh acknowledgement.
+    MARKETPLACE_ACK_VERSION: str = "V1"
+
     COURSE_RECOMMENDATION_MIN_RELEVANCY: int = 80
 
     COURSE_EXACT_MATCH_PER_COMPETENCY: int = Field(
