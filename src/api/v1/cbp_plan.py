@@ -1,13 +1,14 @@
 import httpx
 import uuid
 from typing import Any, Dict, List
-from fastapi import APIRouter, Depends, HTTPException, Path, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...schemas.cbp_plan import CBPPlanDeleteResponse, CBPPlanSaveRequest, CBPPlanSaveResponse, CBPPlanUpdateRequest
 from ...models.user import User
 
 from ...crud.cbp_plan import crud_cbp_plan
+from ...services.marketplace_ack_service import apply_plan_ack, cbp_user_actor, marketplace_courses
 from ...crud.course_recommendation import crud_recommended_course
 from ...crud.user_added_course import crud_user_added_course
 from ...crud.role_mapping import crud_role_mapping
@@ -36,7 +37,8 @@ async def search_courses(identifiers: List[str]) -> List[Dict[str, Any]]:
             },
             "fields": [
                 "name", "identifier", "description", "keywords",
-                "organisation", "competencies_v6", "language", "duration"
+                "organisation", "competencies_v6", "language", "duration",
+                "proficiencyLevel"
             ],
             "sortBy": {"createdOn": "Desc"},
             "limit": len(identifiers)  # Set a reasonable limit to fetch all courses if needed
@@ -57,11 +59,14 @@ async def search_courses(identifiers: List[str]) -> List[Dict[str, Any]]:
         content = data.get("result", {}).get("content", [])
         for item in content:
             item["relevancy"] = settings.DEFAULT_RELEVANCY_SCORE
+            # Same key recommended courses use
+            item["proficiency_level"] = item.get("proficiencyLevel")
         return content
 
 @router.post("/cbp-plan/save", response_model=CBPPlanSaveResponse)
 async def save_cbp_plan(
     request: CBPPlanSaveRequest,
+    http_request: Request,
     db: AsyncSession = Depends(get_db_session),
     current_user: User = Depends(get_current_active_user)
 ):
@@ -159,16 +164,36 @@ async def save_cbp_plan(
 
         final_selected_courses = selected_courses + courses_data + user_courses_list
 
+        # Marketplace acknowledgement: a new plan has none yet, so any marketplace
+        # course needs the user's acknowledgement (400 if missing). The row is
+        # committed together with the plan below.
+        plan_id = uuid.uuid4()
+        ack = await apply_plan_ack(
+            db,
+            actor=cbp_user_actor(current_user.user_id, http_request),
+            cbp_plan_id=plan_id,
+            role_mapping_id=request.role_mapping_id,
+            designation_name=role_mapping.designation_name,
+            current_ack_id=None,
+            new_courses=final_selected_courses,
+            acknowledged=request.marketplace_acknowledged,
+        )
+
         # Create CBP plan record
         cbp_plan = await crud_cbp_plan.create(
             db,
             user_id=current_user.user_id,
             role_mapping_id=request.role_mapping_id,
             recommended_course_id=request.recommended_course_id,
-            selected_courses=final_selected_courses
+            selected_courses=final_selected_courses,
+            plan_id=plan_id,
+            marketplace_ack_id=ack.ack_id
         )
 
-        logger.info(f"CBP plan saved successfully with ID: {cbp_plan.id}, containing {len(selected_courses)} courses")
+        logger.info(
+            f"CBP plan saved successfully with ID: {cbp_plan.id}, containing {len(selected_courses)} courses, "
+            f"marketplace_ack_id={ack.ack_id} (new={ack.created})"
+        )
         return cbp_plan
         
     except HTTPException:
@@ -208,6 +233,7 @@ async def get_cbp_plan(
 async def update_cbp_plan(
     cbp_plan_id: str,
     request: CBPPlanUpdateRequest,
+    http_request: Request,
     db: AsyncSession = Depends(get_db_session),
     current_user: User = Depends(get_current_active_user)
 ):
@@ -300,11 +326,33 @@ async def update_cbp_plan(
         user_courses_list = convert_for_json(user_courses_list)
 
         final_selected_courses = selected_courses + courses_data + user_courses_list
-        
+
+        # Marketplace acknowledgement, checked against the plan's current one
+        # (before the overwrite): no marketplace courses -> pointer NULL; same set
+        # -> no change; changed set -> needs acknowledgement (400 if missing) and
+        # a new row, committed together with the plan update below.
+        role_mapping = await crud_role_mapping.get_by_id_and_user(db, cbp_plan.role_mapping_id, current_user.user_id)
+        ack = await apply_plan_ack(
+            db,
+            actor=cbp_user_actor(current_user.user_id, http_request),
+            cbp_plan_id=cbp_plan.id,
+            role_mapping_id=cbp_plan.role_mapping_id,
+            designation_name=role_mapping.designation_name if role_mapping else None,
+            current_ack_id=cbp_plan.marketplace_ack_id,
+            new_courses=final_selected_courses,
+            acknowledged=request.marketplace_acknowledged,
+        )
+
         # Update courses and related fields
-        update_records = {'selected_courses': final_selected_courses}
+        update_records = {
+            'selected_courses': final_selected_courses,
+            'marketplace_ack_id': ack.ack_id,
+        }
         cbp_plan = await crud_cbp_plan.update(db, cbp_plan_id, update_records)
-        logger.info(f"CBP plan {cbp_plan_id} updated successfully.")
+        logger.info(
+            f"CBP plan {cbp_plan_id} updated successfully, "
+            f"marketplace_ack_id={ack.ack_id} (new={ack.created})"
+        )
         return cbp_plan
         
     except HTTPException:
@@ -383,6 +431,11 @@ async def delete_course_from_cbp_plan(
         
         # Update CBP plan with filtered courses
         update_records = {'selected_courses': updated_courses}
+        # No pop-up on this endpoint, so no new acknowledgement can be recorded here.
+        # If no marketplace course is left, clear the pointer; otherwise keep it and
+        # the next save/update records a fresh acknowledgement for the new set.
+        if cbp_plan.marketplace_ack_id and not marketplace_courses(updated_courses):
+            update_records['marketplace_ack_id'] = None
         updated_cbp_plan = await crud_cbp_plan.update(db, cbp_plan_id, update_records)
         
         logger.info(f"Successfully deleted course '{course_identifier}' from CBP plan {cbp_plan_id}. Remaining courses: {new_count}")

@@ -32,19 +32,25 @@ class CRUDCBPPlan:
         return result.scalars().first()
 
     async def create(self, db: AsyncSession, role_mapping_id: uuid.UUID, user_id: uuid.UUID,
-                     recommended_course_id:uuid.UUID, selected_courses: List[Dict[str, Any]]) -> CBPPlan:
+                     recommended_course_id:uuid.UUID, selected_courses: List[Dict[str, Any]],
+                     plan_id: Optional[uuid.UUID] = None,
+                     marketplace_ack_id: Optional[uuid.UUID] = None) -> CBPPlan:
         """
-        Create a new CBP plan record. 
-        
-        This method assumes the final data structure in obj_in (including the 
+        Create a new CBP plan record.
+
+        This method assumes the final data structure in obj_in (including the
         list of selected_courses) is already prepared.
+
+        plan_id can be given up front so a marketplace acknowledgement row can
+        reference the plan before it is inserted (both commit together).
         """
         db_obj = CBPPlan(
-            id=uuid.uuid4(),
+            id=plan_id or uuid.uuid4(),
             user_id=user_id,
             role_mapping_id=role_mapping_id,
             recommended_course_id=recommended_course_id,
-            selected_courses=selected_courses # This is the prepared JSON list
+            selected_courses=selected_courses, # This is the prepared JSON list
+            marketplace_ack_id=marketplace_ack_id
         )
         
         db.add(db_obj)
@@ -59,7 +65,17 @@ class CRUDCBPPlan:
         update_records
     ) -> CBPPlan:
         
-        stmt = update(CBPPlan).where(CBPPlan.id == record_id).values(**update_records).returning(CBPPlan)
+        # The plan is usually already loaded in this session (get_by_id) and callers pass
+        # the id as a str. The default "evaluate" sync then cannot match the loaded object
+        # (UUID != str) and RETURNING hands back that cached object with its OLD values.
+        # "fetch" matches by the primary keys the database returns, so it is refreshed.
+        stmt = (
+            update(CBPPlan)
+            .where(CBPPlan.id == record_id)
+            .values(**update_records)
+            .returning(CBPPlan)
+            .execution_options(synchronize_session="fetch")
+        )
         result = await db.execute(stmt)
         await db.commit()
         return result.scalar_one()

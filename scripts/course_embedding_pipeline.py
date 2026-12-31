@@ -18,8 +18,12 @@ isActive == true are embedded; items returned as inactive are removed. Mapping:
     lastUpdatedOn                                  -> version_key (change detection)
     name / description / difficultyLevel / duration / competencies_v6 map as-is
 
-Both sources run by default; use --skip to process only one of them. GIN and
-HNSW indexes are (re)created at the end of every --execute run.
+Both sources run by default; use --skip to process only one of them. Use
+--marketplace-type to embed only free or only paid marketplace content (matched
+on courseType, case-insensitive); items of the other type are not embedded, and
+rows of that type already in the table are left untouched. Inactive items are
+removed whatever their type. GIN and HNSW indexes are (re)created at the end of
+every --execute run.
 
 The script runs as a DRY RUN by default: it fetches from the KB / CIOS APIs and
 reads existing identifiers from the DB, then reports what would be inserted,
@@ -29,7 +33,8 @@ dry run. Pass --execute to actually embed and write.
 
 Usage:
     python course_embedding_pipeline.py [--batch-size N] [--concurrency N]
-                                        [--skip {kb,marketplace}] [--execute]
+                                        [--skip {kb,marketplace}]
+                                        [--marketplace-type {free,paid,both}] [--execute]
 
 Options:
     --execute                 Generate embeddings and write to the DB
@@ -39,6 +44,8 @@ Options:
     --skip kb                 Skip KB courses; embed marketplace content only
     --skip marketplace        Skip marketplace content; embed KB courses only
                               (omit --skip to embed both)
+    --marketplace-type TYPE   Marketplace content to embed: free, paid or both
+                              (default: both). Not allowed with --skip marketplace
 
 Configuration is read from the environment; a .env file in the current directory
 or the repo root is loaded automatically (real environment variables take
@@ -69,6 +76,9 @@ Example:
     python course_embedding_pipeline.py --execute --batch-size 50 --concurrency 10
     python course_embedding_pipeline.py --skip kb --execute            # marketplace only
     python course_embedding_pipeline.py --skip marketplace --execute   # KB only
+    python course_embedding_pipeline.py --skip kb --marketplace-type free --execute   # free marketplace only
+    python course_embedding_pipeline.py --skip kb --marketplace-type paid --execute   # paid marketplace only
+    python course_embedding_pipeline.py --marketplace-type free --execute             # KB + free marketplace
 """
 
 import os
@@ -131,12 +141,21 @@ def _parse_args():
              "Omit to embed both."
     )
     parser.add_argument(
+        "--marketplace-type", choices=("free", "paid", "both"), default="both",
+        help="Which marketplace content to embed, by courseType: 'free', 'paid' or 'both' "
+             "(default: both). Items of the other type are not embedded and stored rows of "
+             "that type are left untouched."
+    )
+    parser.add_argument(
         "--execute", action="store_true",
         help="Actually generate embeddings and write to the DB. Without this flag the script "
              "runs as a dry run: it fetches from the APIs and reads the DB, but calls no Gemini "
              "API and makes no DB changes."
     )
-    return parser.parse_args()
+    args = parser.parse_args()
+    if args.skip == "marketplace" and args.marketplace_type != "both":
+        parser.error("--marketplace-type cannot be used with --skip marketplace")
+    return args
 
 
 def _require_env(name: str) -> str:
@@ -175,6 +194,14 @@ BATCH_SIZE = _args.batch_size or int(os.environ.get("BATCH_SIZE", 20))  # Course
 CONCURRENCY = _args.concurrency or int(os.environ.get("CONCURRENCY", 20))  # Max concurrent embedding tasks
 SKIP_KB = _args.skip == "kb"
 SKIP_MARKETPLACE = _args.skip == "marketplace"
+MARKETPLACE_TYPE = _args.marketplace_type  # "free", "paid" or "both"
+
+
+def marketplace_type_selected(item: Dict[str, Any]) -> bool:
+    """True if the item's courseType matches --marketplace-type (always True for 'both')."""
+    if MARKETPLACE_TYPE == "both":
+        return True
+    return str(item.get("courseType") or "").strip().lower() == MARKETPLACE_TYPE
 
 
 # --- Helper Functions ---
@@ -626,15 +653,17 @@ async def delete_identifiers(pool: asyncpg.Pool, identifiers: List[str]) -> int:
     return int(result.split()[-1])
 
 
-async def process_marketplace_content(pool: asyncpg.Pool, existing: Dict[str, str], semaphore: asyncio.Semaphore) -> Tuple[int, int, int, int]:
-    """Fetch marketplace (CIOS) content page by page, embed active items, insert into DB.
-    Returns (inserted, updated, skipped, deleted)."""
+async def process_marketplace_content(pool: asyncpg.Pool, existing: Dict[str, str], semaphore: asyncio.Semaphore) -> Tuple[int, int, int, int, int]:
+    """Fetch marketplace (CIOS) content page by page, embed active items of the selected
+    --marketplace-type, insert into DB.
+    Returns (inserted, updated, skipped, deleted, excluded_by_type)."""
     page = 0
     fetched = 0
     total_inserted = 0
     total_updated = 0
     total_skipped = 0
     total_deleted = 0
+    total_excluded = 0
 
     sample_shown = [False]
 
@@ -669,6 +698,9 @@ async def process_marketplace_content(pool: asyncpg.Pool, existing: Dict[str, st
         courses_to_process = []
         for item in items:
             if item.get("isActive") is not True or not item.get("contentId"):
+                continue
+            if not marketplace_type_selected(item):
+                total_excluded += 1
                 continue
             course = normalize_marketplace_content(item)
             ident = course["identifier"]
@@ -708,7 +740,7 @@ async def process_marketplace_content(pool: asyncpg.Pool, existing: Dict[str, st
         if fetched >= total_count:
             break
 
-    return total_inserted, total_updated, total_skipped, total_deleted
+    return total_inserted, total_updated, total_skipped, total_deleted, total_excluded
 
 
 async def main():
@@ -812,10 +844,11 @@ async def main():
         if SKIP_MARKETPLACE:
             print("\n===== Skipping marketplace content (--skip marketplace) =====")
         else:
-            print("\n===== Processing marketplace content =====")
-            m_ins, m_upd, m_skip, m_del = await process_marketplace_content(pool, existing, semaphore)
+            print(f"\n===== Processing marketplace content (--marketplace-type {MARKETPLACE_TYPE}) =====")
+            m_ins, m_upd, m_skip, m_del, m_excl = await process_marketplace_content(pool, existing, semaphore)
+            excluded = f" | Excluded (not {MARKETPLACE_TYPE}): {m_excl}" if MARKETPLACE_TYPE != "both" else ""
             print(f"\n===== {tag}Marketplace done. {verb}: {m_ins} | {upd_verb}: {m_upd} | "
-                  f"Skipped (up-to-date): {m_skip} | {del_verb} (inactive): {m_del} =====")
+                  f"Skipped (up-to-date): {m_skip} | {del_verb} (inactive): {m_del}{excluded} =====")
 
         if DRY_RUN:
             print("\n[dry run] Skipping index creation. Nothing was written. "

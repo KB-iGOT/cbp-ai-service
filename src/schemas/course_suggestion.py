@@ -37,6 +37,7 @@ class CourseSuggestionRespose(BaseModel):
     language: List[str] = []
     organisation: List[str] = []
     duration: Optional[str] = None
+    proficiency_level: Optional[str] = Field(None, description="Course proficiency level (Operational / Tactical / Strategic)")
     relevancy: Optional[int] = Field(settings.DEFAULT_RELEVANCY_SCORE, ge=0, le=100, description="Relevancy score from 0 to 100")
 
     class Config:
